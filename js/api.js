@@ -16,58 +16,132 @@
     'temperature_2m', 'weather_code', 'cloud_cover', 'precipitation_probability',
   ];
 
+  // ---------- cache local ----------
+  // Guarda a resposta com o horário da busca. Quem lê decide se ainda serve: até CACHE_MIN é recente,
+  // depois disso é a "última previsão disponível", usada enquanto a nova não chega.
+  const KEY = { forecast: 'pw:v5:forecast', grid: 'pw:v5:grid' };
   function cacheGet(key) {
     try {
-      const raw = localStorage.getItem(key);
-      if (!raw) return null;
-      const obj = JSON.parse(raw);
-      if (Date.now() - obj.t > CACHE_MIN * 60000) return null;
-      return obj.v;
+      const obj = JSON.parse(localStorage.getItem(key));
+      return obj && obj.t && obj.v ? obj : null;
     } catch (e) { return null; }
   }
-  function cacheSet(key, v) {
-    try { localStorage.setItem(key, JSON.stringify({ t: Date.now(), v })); } catch (e) { /* cheio/bloqueado */ }
+  function cacheSet(key, t, v) {
+    try {
+      Object.keys(localStorage).filter(k => /^pw:v[34]:/.test(k)).forEach(k => localStorage.removeItem(k)); // versões antigas
+      localStorage.setItem(key, JSON.stringify({ t, v }));
+    } catch (e) { /* cheio/bloqueado */ }
   }
+  const isFresh = (t, now = Date.now()) => now >= t && now - t < CACHE_MIN * 60000 && Tempo.day(t) === Tempo.day(now);
+  // Só serve se a previsão ainda cobre a hora atual.
+  const covers = (times, now = Date.now()) => now >= Tempo.ms(times[0]) && now < Tempo.ms(times[times.length - 1]) + Tempo.HOUR;
 
+  // ---------- rede ----------
+  const TIMEOUT = 20000;
+  const fail = (kind, msg) => Object.assign(new Error(msg), { kind });
+
+  async function getOnce(url) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), TIMEOUT);
+    try {
+      const r = await fetch(url, { signal: ctl.signal });
+      if (r.status === 429) throw fail('limit', 'HTTP 429');
+      if (!r.ok) throw fail(r.status >= 500 ? 'server' : 'request', 'HTTP ' + r.status);
+      const txt = await r.text();
+      try { return JSON.parse(txt); } catch (e) { throw fail('server', 'resposta inválida'); }
+    } catch (e) {
+      if (e.kind) throw e;
+      throw ctl.signal.aborted ? fail('timeout', 'tempo esgotado') : fail('network', e.message);
+    } finally { clearTimeout(timer); }
+  }
+  // Repete só o que pode se resolver sozinho (rede e servidor); limite de uso e pedido inválido não.
   async function getJSON(url, tries = 3) {
     for (let i = 1; ; i++) {
-      try {
-        const r = await fetch(url);
-        if (!r.ok) throw new Error('HTTP ' + r.status + ' em ' + url.split('?')[0]);
-        return JSON.parse(await r.text());
-      } catch (e) {
-        if (i >= tries) throw e;
+      try { return await getOnce(url); } catch (e) {
+        if (i >= tries || !['network', 'server'].includes(e.kind)) throw e;
         await new Promise(res => setTimeout(res, 600 * i));
       }
     }
   }
+  function errorText(e) {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return 'Você está sem internet.';
+    return {
+      network: 'Não foi possível conectar à Open-Meteo. Confira sua internet.',
+      timeout: 'A Open-Meteo demorou demais para responder.',
+      limit: 'A Open-Meteo recebeu consultas demais desta rede. Tente de novo mais tarde.',
+      server: 'A Open-Meteo está com problemas no momento.',
+    }[e && e.kind] || 'A Open-Meteo não devolveu a previsão esperada.';
+  }
+
+  // ---------- previsão das praias ----------
+  // Pede também o dia anterior e um dia além dos exibidos: sem eles, uma preamar perto da meia-noite
+  // do primeiro ou do último dia não tem vizinhos para ser reconhecida.
+  function forecastUrls(B) {
+    const common = { timezone: TZ, past_days: 1, forecast_days: DAYS + 1 };
+    return {
+      marine: 'https://marine-api.open-meteo.com/v1/marine?' + new URLSearchParams({
+        latitude: B.map(b => b.mlat).join(','),
+        longitude: B.map(b => b.mlon).join(','),
+        hourly: MARINE_VARS.join(','), ...common, cell_selection: 'sea',
+      }),
+      weather: 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
+        latitude: B.map(b => b.lat).join(','),
+        longitude: B.map(b => b.lon).join(','),
+        hourly: WEATHER_VARS.join(','), daily: 'sunrise,sunset', ...common, wind_speed_unit: 'kmh',
+      }),
+    };
+  }
+
+  const checked = (res, n, key) => {
+    const list = [].concat(res);
+    if (list.length !== n || !list.every(x => x && x.hourly && x.hourly.time && x.hourly.time.length && x.hourly[key]))
+      throw fail('data', 'resposta incompleta');
+    return list;
+  };
+
+  // O cache guarda a resposta da API, não o resultado: ocupa menos e uma mudança no cálculo vale na hora.
+  function build(t, raw) {
+    const B = window.BEACHES;
+    const M = checked(raw.marine, B.length, 'wave_height'), W = checked(raw.weather, B.length, 'wind_speed_10m');
+    const beaches = {};
+    B.forEach((b, i) => { beaches[b.id] = merge(b, M[i], W[i]); });
+    return { fetchedAt: t, beaches };
+  }
+
+  // Última previsão guardada que ainda cobre a hora atual, ou null.
+  function cachedForecast() {
+    const c = cacheGet(KEY.forecast);
+    if (!c) return null;
+    try {
+      const data = build(c.t, c.v);
+      return covers(Object.values(data.beaches)[0].hours.map(h => h.time)) ? data : null;
+    } catch (e) { return null; }
+  }
 
   // Busca todas as praias de uma vez (a API aceita listas de coordenadas).
-  async function fetchAll(force) {
-    const key = 'pw:v4:all';
-    if (!force) { const c = cacheGet(key); if (c) return c; }
-    const B = window.BEACHES;
-    const marineUrl = 'https://marine-api.open-meteo.com/v1/marine?' + new URLSearchParams({
-      latitude: B.map(b => b.mlat).join(','),
-      longitude: B.map(b => b.mlon).join(','),
-      hourly: MARINE_VARS.join(','),
-      timezone: TZ, forecast_days: DAYS, cell_selection: 'sea',
-    });
-    const weatherUrl = 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
-      latitude: B.map(b => b.lat).join(','),
-      longitude: B.map(b => b.lon).join(','),
-      hourly: WEATHER_VARS.join(','),
-      daily: 'sunrise,sunset',
-      timezone: TZ, forecast_days: DAYS, wind_speed_unit: 'kmh',
-    });
-    const [marine, weather] = await Promise.all([getJSON(marineUrl), getJSON(weatherUrl)]);
-    const M = Array.isArray(marine) ? marine : [marine];
-    const W = Array.isArray(weather) ? weather : [weather];
-    const out = {};
-    B.forEach((b, i) => { out[b.id] = merge(b, M[i], W[i]); });
-    const data = { fetchedAt: Date.now(), beaches: out };
-    cacheSet(key, data);
+  async function fetchForecast() {
+    const urls = forecastUrls(window.BEACHES);
+    const [marine, weather] = await Promise.all([getJSON(urls.marine), getJSON(urls.weather)]);
+    const t = Date.now(), raw = { marine, weather };
+    const data = build(t, raw);
+    cacheSet(KEY.forecast, t, raw);
     return data;
+  }
+
+  // Recorte exibido: de hoje (no horário de Brasília) em diante. A maré usa a série completa.
+  function view(data, now = Date.now()) {
+    const from = Tempo.today(now), to = Tempo.addDays(from, DAYS);
+    const shown = d => d >= from && d < to;
+    const beaches = {};
+    Object.entries(data.beaches).forEach(([id, d]) => {
+      beaches[id] = {
+        ...d,
+        hours: d.hours.filter(h => shown(h.time.slice(0, 10))),
+        daily: d.daily.filter(x => shown(x.date)),
+        tides: tideExtremes(d.hours),
+      };
+    });
+    return { fetchedAt: data.fetchedAt, beaches };
   }
 
   // Grade regular sobre Florianópolis para o mapa geral (~0,083°, mesma resolução do modelo de ondas).
@@ -82,9 +156,11 @@
   const r0 = v => v == null ? null : Math.round(v);
 
   // Cada célula tem vento; células no mar também têm ondas.
-  async function fetchGrid(force) {
-    const key = 'pw:v3:grid';
-    if (!force) { const c = cacheGet(key); if (c) return c; }
+  function cachedGrid() {
+    const c = cacheGet(KEY.grid);
+    return c && c.v.times && covers(c.v.times) ? c.v : null;
+  }
+  async function fetchGrid() {
     const pts = gridPoints(GRID);
     const lat = pts.map(p => p[0]).join(','), lon = pts.map(p => p[1]).join(',');
     const marineUrl = 'https://marine-api.open-meteo.com/v1/marine?' + new URLSearchParams({
@@ -97,11 +173,12 @@
       hourly: 'wind_speed_10m,wind_direction_10m,wind_gusts_10m',
       timezone: TZ, forecast_days: DAYS, wind_speed_unit: 'kmh',
     });
-    const [M, W] = await Promise.all([getJSON(marineUrl), getJSON(windUrl)]);
+    const [mr, wr] = await Promise.all([getJSON(marineUrl), getJSON(windUrl)]);
+    const M = checked(mr, pts.length, 'wave_height'), W = checked(wr, pts.length, 'wind_speed_10m');
     const seen = new Set();
     const cells = [];
     pts.forEach((p, i) => {
-      const m = [].concat(M)[i], w = [].concat(W)[i];
+      const m = M[i], w = W[i];
       const wind = { s: w.hourly.wind_speed_10m.map(r0), d: w.hourly.wind_direction_10m.map(r0), g: w.hourly.wind_gusts_10m.map(r0) };
       const h = m.hourly;
       const sea = h.wave_height.some(v => v != null);
@@ -119,8 +196,8 @@
       }
       cells.push({ lat: cLat, lon: cLon, wave, wind });
     });
-    const data = { fetchedAt: Date.now(), times: [].concat(M)[0].hourly.time, step: GRID.step, cells };
-    cacheSet(key, data);
+    const data = { fetchedAt: Date.now(), times: M[0].hourly.time, step: GRID.step, cells };
+    cacheSet(KEY.grid, data.fetchedAt, data);
     return data;
   }
 
@@ -223,22 +300,58 @@
     return { surf, rating, per, pc: periodClass(per), energy, windKind: wind.kind, windLabel: wind.label };
   }
 
+  // Melhor janela de surf de um dia: as 3 horas seguidas com sol e a maior nota média.
+  // Cada previsão horária vale por uma hora (a das 06:00 cobre 06:00–07:00). Horas passadas não contam;
+  // no fim do dia a janela encolhe para o que restar de luz. Sem dado de onda ou vento, a hora não entra.
+  // Devolve null se não há hora útil ou se o mar está flat.
+  function bestWindow(hours, sun, now = Date.now()) {
+    if (!sun) return null;
+    const rise = Tempo.ms(sun.sunrise), set = Tempo.ms(sun.sunset);
+    const ok = hours.filter(h => {
+      const t = Tempo.ms(h.time);
+      return t >= rise && t + Tempo.HOUR <= set && t + Tempo.HOUR > now && h.wave_height != null && h.wind_speed_10m != null;
+    });
+    const mean = (list, k) => list.reduce((a, h) => a + h[k], 0) / list.length;
+    let best = null;
+    for (let size = Math.min(3, ok.length); size > 0 && !best; size--) {
+      for (let i = 0; i + size <= ok.length; i++) {
+        const w = ok.slice(i, i + size);
+        if (Tempo.ms(w[size - 1].time) - Tempo.ms(w[0].time) !== (size - 1) * Tempo.HOUR) continue; // falta hora no meio
+        const rating = mean(w, 'rating');
+        if (!best || rating > best.rating + 1e-9) best = { hours: w, rating };
+      }
+    }
+    if (!best || best.rating <= 0) return null;
+    const w = best.hours, mid = w[w.length >> 1];
+    return { from: w[0].time, to: Tempo.text(Tempo.ms(w[w.length - 1].time) + Tempo.HOUR), rating: best.rating, surf: mean(w, 'surf'), mid };
+  }
+
   // Extremos de maré (preamar / baixa-mar) a partir da série horária, com interpolação parabólica.
+  // A série tem 2 casas decimais, então horas vizinhas podem repetir o valor: só há extremo se a curva
+  // de fato inverte depois do trecho plano.
   function tideExtremes(hours) {
-    const out = [];
-    for (let i = 1; i < hours.length - 1; i++) {
-      const a = hours[i - 1].sea_level_height_msl, b = hours[i].sea_level_height_msl, c = hours[i + 1].sea_level_height_msl;
-      if (a == null || b == null || c == null) continue;
-      const isMax = b > a && b >= c, isMin = b < a && b <= c;
+    const out = [], v = hours.map(h => h.sea_level_height_msl);
+    for (let i = 1; i < v.length - 1; i++) {
+      const a = v[i - 1], b = v[i];
+      let j = i; // última hora com o mesmo valor
+      while (j + 1 < v.length && v[j + 1] === b) j++;
+      const next = v[j + 1];
+      if (a == null || b == null || next == null || a === b) continue;
+      const isMax = b > a && b > next, isMin = b < a && b < next;
       if (!isMax && !isMin) continue;
-      const den = a - 2 * b + c;
-      const off = den !== 0 ? 0.5 * (a - c) / den : 0;
-      const level = b - 0.25 * (a - c) * off;
-      const t = new Date(hours[i].time).getTime() + off * 3600000;
-      out.push({ type: isMax ? 'high' : 'low', time: t, level });
+      let off = (j - i) / 2, level = b;
+      if (j - i < 2) {
+        const c = v[i + 1];
+        off = 0.5 * (a - c) / (a - 2 * b + c);
+        level = b - 0.25 * (a - c) * off;
+      }
+      out.push({ type: isMax ? 'high' : 'low', time: Tempo.ms(hours[i].time) + off * Tempo.HOUR, level });
     }
     return out;
   }
 
-  window.API = { fetchAll, fetchGrid, tideExtremes, angDiff, exposure, periodClass };
+  window.API = {
+    forecastUrls, cachedForecast, fetchForecast, view, cachedGrid, fetchGrid, isFresh, errorText,
+    bestWindow, tideExtremes, angDiff, exposure, windQuality, assess, periodClass,
+  };
 })();

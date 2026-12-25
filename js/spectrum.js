@@ -121,9 +121,7 @@
     const B = window.BEACHES;
     let beach = B.find(b => b.id === opts.beachId) || B.find(b => b.id === 'joaquina');
     let hours = beachData[beach.id].hours;
-    const now = Date.now();
-    let idx = 0;
-    hours.forEach((h, i) => { if (new Date(h.time).getTime() <= now) idx = i; });
+    let idx = Tempo.nowIndex(hours.map(h => h.time));
     let timer = null;
 
     container.innerHTML = `
@@ -145,7 +143,7 @@
           <div class="bar">${ENERGY.map(([v, c]) => `<span style="background:${c}">${v}</span>`).join('')}</div>
         </div>
         <div class="spec-time">
-          <button class="spec-play" title="Animar">▶</button>
+          <button class="spec-play" title="Animar" aria-label="Animar">▶</button>
           <div class="spec-days"></div>
         </div>
       </div>`;
@@ -190,9 +188,8 @@
         (days[k] = days[k] || []).push(i);
       });
       container.querySelector('.spec-days').innerHTML = Object.entries(days).map(([k, ids]) => {
-        const d = new Date(k + 'T12:00');
-        const lbl = d.toLocaleDateString('pt-BR', { weekday: 'short' }).replace('.', '').toUpperCase() + ' ' + d.getDate();
-        return `<div class="sd"><div class="sd-hours">${ids.map(i => `<button data-i="${i}" title="${hours[i].time.slice(11, 16)}">${+hours[i].time.slice(11, 13)}h</button>`).join('')}</div><div class="sd-lbl">${lbl}</div></div>`;
+        const lbl = Tempo.fmtDate(k, { weekday: 'short' }).replace('.', '').toUpperCase() + ' ' + +k.slice(8);
+        return `<div class="sd"><div class="sd-hours">${ids.map(i => `<button data-i="${i}" aria-label="${lbl}, ${hours[i].time.slice(11, 13)}h">${+hours[i].time.slice(11, 13)}h</button>`).join('')}</div><div class="sd-lbl">${lbl}</div></div>`;
       }).join('');
       container.querySelectorAll('.spec-days button').forEach(b => b.onclick = () => { stop(); idx = +b.dataset.i; render(); });
     }
@@ -201,7 +198,6 @@
       const h = hours[idx];
       const S = size();
       marker.setIcon(L.divIcon({ className: 'spec-wrap', iconSize: [S, S], iconAnchor: [S / 2, S / 2], html: spectrumSvg(beach, h, S) }));
-      const d = new Date(h.time);
       const comp = COMP.map(c => {
         const H = h[c.key + '_height'];
         return `<div class="si"><i style="background:${c.color}"></i><span class="k">${c.label}</span>
@@ -209,15 +205,20 @@
           ${h[c.key + '_direction'] != null ? c16(h[c.key + '_direction']) + ' ' + Math.round(h[c.key + '_direction']) + '°' : ''}</div>`;
       }).join('');
       container.querySelector('.spec-info').innerHTML = `
-        <div class="si-head"><a href="#/praia/${beach.id}"><b>${beach.name}</b></a><span class="si-when">${d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' })} · ${h.time.slice(11, 16)}</span>
+        <div class="si-head"><a href="#/praia/${beach.id}"><b>${beach.name}</b></a><span class="si-when">${Tempo.fmtDate(h.time, { weekday: 'long', day: '2-digit', month: '2-digit' })} · ${h.time.slice(11, 16)}</span>
           <span class="si-surf">Surf ~${h.surf.toFixed(1)} m · ${h.per == null ? '—' : Math.round(h.per)} s · ${Math.round(h.energy || 0)} J/m²</span></div>
         <div class="si-row">${comp}
           <div class="si"><i style="background:#facc15"></i><span class="k">Vento</span><b>${Math.round(h.wind_speed_10m)} km/h</b>
             ${Math.round(h.wind_speed_10m / 1.852)} kt · ${c16(h.wind_direction_10m)} <em class="wk ${h.windKind}">${h.windLabel}</em></div>
         </div>`;
-      container.querySelectorAll('.spec-days button').forEach(b => b.classList.toggle('active', +b.dataset.i === idx));
+      container.querySelectorAll('.spec-days button').forEach(b => { b.classList.toggle('active', +b.dataset.i === idx); b.setAttribute('aria-pressed', +b.dataset.i === idx); });
       const nowB = container.querySelector('.spec-days button.active');
-      if (nowB && !render.scrolled) { nowB.scrollIntoView({ block: 'nearest', inline: 'center' }); render.scrolled = true; }
+      if (nowB && !render.scrolled) {
+        // só na horizontal: scrollIntoView também rolaria a página até aqui
+        const strip = container.querySelector('.spec-days');
+        strip.scrollLeft += nowB.getBoundingClientRect().left - strip.getBoundingClientRect().left - strip.clientWidth / 2;
+        render.scrolled = true;
+      }
       if (opts.onTime) opts.onTime(idx);
     }
     function stop() { if (timer) { clearInterval(timer); timer = null; container.querySelector('.spec-play').textContent = '▶'; } }
