@@ -119,8 +119,7 @@
     ctx.fillStyle = PAPER; ctx.fillRect(0, 0, W, H);
     ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.strokeRect(30, 30, W - 60, H - 60);
 
-    const d = new Date(h.time);
-    const dateTxt = d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' });
+    const dateTxt = Tempo.fmtDate(h.time, { weekday: 'long', day: '2-digit', month: '2-digit' });
 
     // cabeçalho
     text(ctx, 'BOLETIM DE ONDAS', M, 104, `600 24px ${MONO}`, ACCENT, 'left', 5);
@@ -211,7 +210,7 @@
     }
     return size;
   }
-  const hm = t => { const d = new Date(t); return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+  const hm = Tempo.hm;
 
   // Formato horizontal (1920×1080): boletim do horário + ondas do dia inteiro, vento e maré.
   function drawWide(canvas, beach, h, dayHours, extra = {}) {
@@ -221,8 +220,7 @@
     ctx.fillStyle = PAPER; ctx.fillRect(0, 0, WW, HH);
     ctx.strokeStyle = INK; ctx.lineWidth = 3; ctx.strokeRect(30, 30, WW - 60, HH - 60);
 
-    const d = new Date(h.time);
-    const dateTxt = d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' });
+    const dateTxt = Tempo.fmtDate(h.time, { weekday: 'long', day: '2-digit', month: '2-digit' });
     text(ctx, 'BOLETIM DE ONDAS', M, 96, `600 24px ${MONO}`, ACCENT, 'left', 5);
     text(ctx, `${dateTxt} · ${h.time.slice(11, 16)}`.toUpperCase(), WW / 2, 96, `500 24px ${MONO}`, MUTED, 'center', 3);
     text(ctx, 'PASSOKA WAVES', WW - M, 96, `500 24px ${MONO}`, INK, 'right', 5);
@@ -266,13 +264,13 @@
 
     // ----- gráficos do dia
     hline(ctx, M, WW - M, 634, 3);
-    const t0 = new Date(dayHours[0].time.slice(0, 10) + 'T00:00').getTime(), DAY = 86400000;
+    const t0 = Tempo.ms(dayHours[0].time.slice(0, 10)), DAY = 86400000;
     const pTop = 712, pBot = 858;
     const sun = extra.sun;
     const shadeNight = (x0, x1) => {
       if (!sun) return;
       const X = t => x0 + Math.max(0, Math.min(1, (t - t0) / DAY)) * (x1 - x0);
-      const a = X(new Date(sun.sunrise).getTime()), b = X(new Date(sun.sunset).getTime());
+      const a = X(Tempo.ms(sun.sunrise)), b = X(Tempo.ms(sun.sunset));
       ctx.fillStyle = 'rgba(21,24,27,.06)';
       ctx.fillRect(x0, pTop - 24, a - x0, pBot - pTop + 24);
       ctx.fillRect(b, pTop - 24, x1 - b, pBot - pTop + 24);
@@ -320,7 +318,7 @@
         let lo = Math.min(...vals), hi = Math.max(...vals);
         const m = Math.max(0.08, (hi - lo) * 0.35); lo -= m; hi += m;
         const Y = v => pTop + (hi - v) / (hi - lo) * (pBot - pTop);
-        const PX = p => X(new Date(p.time).getTime());
+        const PX = p => X(Tempo.ms(p.time));
         ctx.beginPath();
         pts.forEach((p, i) => i ? ctx.lineTo(PX(p), Y(p.sea_level_height_msl)) : ctx.moveTo(PX(p), Y(p.sea_level_height_msl)));
         ctx.strokeStyle = '#1f4f7a'; ctx.lineWidth = 4; ctx.stroke();
@@ -332,7 +330,7 @@
           const al = ex < x0 + 70 ? 'left' : ex > x1 - 70 ? 'right' : 'center';
           text(ctx, `${isHi ? '▲' : '▼'} ${hm(e.time)} · ${e.level.toFixed(2)}`, ex, isHi || ey + 32 > pBot - 6 ? ey - 18 : ey + 32, `600 16px ${MONO}`, col, al);
         });
-        const sx = X(new Date(h.time).getTime());
+        const sx = X(Tempo.ms(h.time));
         ctx.strokeStyle = INK; ctx.lineWidth = 2; ctx.setLineDash([6, 6]);
         ctx.beginPath(); ctx.moveTo(sx, pTop - 20); ctx.lineTo(sx, pBot); ctx.stroke(); ctx.setLineDash([]);
       } else text(ctx, 'sem dados de maré', (x0 + x1) / 2, (pTop + pBot) / 2, `400 20px ${MONO}`, MUTED, 'center');
@@ -352,19 +350,21 @@
 
   // ---------- modal ----------
   let FORMAT = 'v';
+  let opener = null; // recebe o foco de volta ao fechar
   function open(beach, dayHours, startIdx, extra = {}) {
     close();
+    opener = document.activeElement;
     const wrap = document.createElement('div');
     wrap.className = 'post-modal';
     wrap.innerHTML = `
       <div class="post-box" role="dialog" aria-modal="true" aria-label="Gerar post">
         <div class="post-bar">
           <span class="k">Post · ${beach.name}</span>
-          <button class="icon-btn post-x" title="Fechar">✕</button>
+          <button class="icon-btn post-x" title="Fechar" aria-label="Fechar">✕</button>
         </div>
         <div class="seg post-fmt"><button data-f="v">Vertical 4:5</button><button data-f="h">Horizontal 16:9</button></div>
         <div class="post-hours">${dayHours.map((h, i) => `<button data-i="${i}">${h.time.slice(11, 13)}h</button>`).join('')}</div>
-        <div class="post-prev"><canvas></canvas></div>
+        <div class="post-prev"><canvas role="img" aria-label="Prévia do post"></canvas></div>
         <div class="post-actions">
           <button class="btn post-dl">Baixar imagem</button>
           ${navigator.canShare ? '<button class="btn post-share">Compartilhar</button>' : ''}
@@ -377,8 +377,8 @@
     const fileName = () => `passoka-${beach.id}-${dayHours[idx].time.slice(0, 13).replace('T', '-')}h${FORMAT === 'h' ? '-horizontal' : ''}.png`;
 
     async function render() {
-      wrap.querySelectorAll('.post-hours button').forEach(b => b.classList.toggle('active', +b.dataset.i === idx));
-      wrap.querySelectorAll('.post-fmt button').forEach(b => b.classList.toggle('active', b.dataset.f === FORMAT));
+      wrap.querySelectorAll('.post-hours button').forEach(b => { b.classList.toggle('active', +b.dataset.i === idx); b.setAttribute('aria-pressed', +b.dataset.i === idx); });
+      wrap.querySelectorAll('.post-fmt button').forEach(b => { b.classList.toggle('active', b.dataset.f === FORMAT); b.setAttribute('aria-pressed', b.dataset.f === FORMAT); });
       wrap.querySelector('.post-box').classList.toggle('wide', FORMAT === 'h');
       await fontsReady();
       if (FORMAT === 'h') drawWide(canvas, beach, dayHours[idx], dayHours, extra);
@@ -404,13 +404,22 @@
       } else wrap.querySelector('.post-dl').click();
     };
     document.addEventListener('keydown', onKey);
+    wrap.querySelector('.post-x').focus();
     const act = () => wrap.querySelector('.post-hours .active');
     render().then(() => { const a = act(); if (a) a.scrollIntoView({ block: 'nearest', inline: 'center' }); });
   }
-  function onKey(e) { if (e.key === 'Escape') close(); }
+  function onKey(e) {
+    if (e.key === 'Escape') return close();
+    if (e.key !== 'Tab') return;
+    // mantém o Tab dentro da janela
+    const all = document.querySelectorAll('.post-modal button'), first = all[0], last = all[all.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+  }
   function close() {
     const m = document.querySelector('.post-modal');
     if (m) m.remove();
+    if (m && opener) opener.focus();
     document.body.style.overflow = '';
     document.removeEventListener('keydown', onKey);
   }

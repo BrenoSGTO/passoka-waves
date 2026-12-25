@@ -10,23 +10,23 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
   <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+  <a class="skip" href="#app" onclick="event.preventDefault(); document.getElementById('app').focus()">Ir para o conteúdo</a>
   <header class="topbar">
-    <a href="#/" class="brand">
+    <a href="#/" class="brand" aria-label="Passoka Waves, página inicial">
       <img src="assets/icon.svg" alt="" width="28" height="28">
       <span>Passoka <b>Waves</b></span>
     </a>
-    <nav class="nav">
+    <nav class="nav" aria-label="Principal">
       <a href="#/" data-nav="home">Praias</a>
       <a href="#/mapa" data-nav="mapa">Mapa</a>
       <a href="#/sobre" data-nav="sobre">Fontes</a>
     </nav>
   </header>
 
-  <main id="app" class="container">
+  <main id="app" class="container" tabindex="-1">
     <div class="loading">Carregando previsão…</div>
   </main>
 
@@ -37,7 +37,7 @@
     Previsão modelada. Confira sempre o mar antes de entrar.
   </footer>
 
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+  <script src="js/time.js"></script>
   <script src="js/beaches.js"></script>
   <script src="js/api.js"></script>
   <script src="js/charts.js"></script>

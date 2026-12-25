@@ -2,7 +2,7 @@
 (function () {
   const NS = 'http://www.w3.org/2000/svg';
   const pad2 = n => String(n).padStart(2, '0');
-  const fmtHM = t => { const d = new Date(t); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); };
+  const fmtHM = Tempo.hm;
 
   function el(name, attrs, parent) {
     const e = document.createElementNS(NS, name);
@@ -14,11 +14,13 @@
   // Curva de maré de um dia, com marcação de preamar/baixa-mar e "agora".
   function tideChart(container, dayHours, extremes, sun) {
     container.innerHTML = '';
-    const W = 720, H = 220, L = 40, R = 12, T = 28, B = 28;
+    // Desenha na largura real: encolher um desenho de 720 px deixaria o texto ilegível no celular.
+    const W = Math.max(300, Math.min(720, container.clientWidth || 720)), H = 220, L = 34, R = 12, T = 28, B = 28;
+    const narrow = W < 520;
     const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart', role: 'img', 'aria-label': 'Gráfico de maré' }, container);
     const pts = dayHours.filter(h => h.sea_level_height_msl != null);
     if (!pts.length) { container.innerHTML = '<p class="muted">Sem dados de maré.</p>'; return; }
-    const t0 = new Date(dayHours[0].time).getTime(), t1 = t0 + 24 * 3600000;
+    const t0 = Tempo.ms(dayHours[0].time), t1 = t0 + 24 * 3600000;
     const vals = pts.map(p => p.sea_level_height_msl);
     let lo = Math.min(...vals), hi = Math.max(...vals);
     const m = Math.max(0.1, (hi - lo) * 0.2); lo -= m; hi += m;
@@ -27,7 +29,7 @@
 
     // Noite sombreada
     if (sun) {
-      const sr = new Date(sun.sunrise).getTime(), ss = new Date(sun.sunset).getTime();
+      const sr = Tempo.ms(sun.sunrise), ss = Tempo.ms(sun.sunset);
       el('rect', { x: L, y: T, width: Math.max(0, x(sr) - L), height: H - T - B, class: 'night' }, svg);
       el('rect', { x: x(ss), y: T, width: Math.max(0, W - R - x(ss)), height: H - T - B, class: 'night' }, svg);
     }
@@ -45,15 +47,15 @@
       tx.textContent = v.toFixed(1);
     }
     // Área + linha
-    const line = pts.map((p, i) => (i ? 'L' : 'M') + x(new Date(p.time).getTime()).toFixed(1) + ',' + y(p.sea_level_height_msl).toFixed(1)).join(' ');
-    const lastX = x(new Date(pts[pts.length - 1].time).getTime()), firstX = x(new Date(pts[0].time).getTime());
+    const line = pts.map((p, i) => (i ? 'L' : 'M') + x(Tempo.ms(p.time)).toFixed(1) + ',' + y(p.sea_level_height_msl).toFixed(1)).join(' ');
+    const lastX = x(Tempo.ms(pts[pts.length - 1].time)), firstX = x(Tempo.ms(pts[0].time));
     el('path', { d: line + ` L${lastX},${H - B} L${firstX},${H - B} Z`, class: 'tide-area' }, svg);
     el('path', { d: line, class: 'tide-line' }, svg);
     // Valores a cada 3 h
-    pts.forEach(p => {
+    if (!narrow) pts.forEach(p => {
       const hr = +p.time.slice(11, 13);
       if (hr % 3 !== 0 || hr === 0) return;
-      const px = x(new Date(p.time).getTime()), py = y(p.sea_level_height_msl);
+      const px = x(Tempo.ms(p.time)), py = y(p.sea_level_height_msl);
       el('circle', { cx: px, cy: py, r: 2, class: 'dot-small' }, svg);
       el('text', { x: px, y: py + 14, class: 'val', 'text-anchor': 'middle' }, svg).textContent = p.sea_level_height_msl.toFixed(2);
     });
@@ -61,7 +63,7 @@
     extremes.filter(e => e.time >= t0 && e.time < t1).forEach(e => {
       const cx = x(e.time), cy = y(e.level);
       el('circle', { cx, cy, r: 4, class: e.type === 'high' ? 'dot-high' : 'dot-low' }, svg);
-      const tx = el('text', { x: cx, y: e.type === 'high' ? cy - 10 : cy + 18, class: 'label', 'text-anchor': 'middle' }, svg);
+      const tx = el('text', { x: Math.max(L + 48, Math.min(W - 48, cx)), y: e.type === 'high' ? cy - 10 : cy + 18, class: 'label', 'text-anchor': 'middle' }, svg);
       tx.textContent = `${fmtHM(e.time)} · ${e.level.toFixed(2)}m`;
     });
     // Agora
@@ -73,7 +75,7 @@
 
   // Painel estilo Windguru: barras de surf com valores + linhas numéricas (swell, período, vento, rajada).
   function overviewChart(container, hours, onPick) {
-    container.innerHTML = '<div class="ov"><div class="ov-left"></div><div class="ov-scroll"></div></div>';
+    container.innerHTML = '<div class="ov"><div class="ov-left"></div><div class="ov-scroll" tabindex="0" role="region" aria-label="Gráfico de 7 dias, role para o lado"></div></div>';
     const left = container.querySelector('.ov-left'), scroller = container.querySelector('.ov-scroll');
     const n = hours.length;
     const LW = 74;
@@ -82,8 +84,8 @@
     const yBars0 = TOP + 18, yBase = yBars0 + BH;
     const H = yBase + rows.length * ROW + 6;
     const W = L + n * bw + R;
-    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart chart-wide', role: 'img', 'aria-label': 'Previsão de 7 dias com valores' }, scroller);
-    const lsvg = el('svg', { viewBox: `0 0 ${LW} ${H}`, width: LW, height: H, class: 'chart chart-wide' }, left);
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart chart-wide', role: 'img', 'aria-label': 'Gráfico de 7 dias: altura do surf, período, swell, energia e vento. Os mesmos valores estão na tabela de cada dia.' });
+    const lsvg = el('svg', { viewBox: `0 0 ${LW} ${H}`, width: LW, height: H, class: 'chart chart-wide', 'aria-hidden': 'true' }, left);
     const maxS = Math.max(1, ...hours.map(h => h.surf || 0)) * 1.2;
     const x = i => L + i * bw;
     const y = v => yBars0 + (1 - v / maxS) * BH;
@@ -110,16 +112,15 @@
     });
 
     hours.forEach((h, i) => {
-      const d = new Date(h.time);
-      const hr = d.getHours();
+      const hr = Tempo.hour(h.time);
       if (hr === 0 || i === 0) {
         if (hr === 0) el('line', { x1: x(i), x2: x(i), y1: 4, y2: H, class: 'grid strong' }, svg);
         el('text', { x: x(i) + 5, y: 16, class: 'day-lbl' }, svg).textContent =
-          d.toLocaleDateString('pt-BR', { weekday: 'long', day: '2-digit', month: '2-digit' });
+          Tempo.fmtDate(h.time, { weekday: 'long', day: '2-digit', month: '2-digit' });
       }
       const hv = h.surf || 0;
-      const rct = el('rect', { x: x(i) + 0.5, y: y(hv), width: bw - 1, height: Math.max(0, yBase - y(hv)), class: 'bar r' + h.pc, 'data-i': i }, svg);
-      el('title', {}, rct).textContent = `${d.toLocaleString('pt-BR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })} · surf ${hv.toFixed(1)} m · ${h.per == null ? '—' : Math.round(h.per)} s`;
+      const rct = el('rect', { x: x(i) + 0.5, y: y(hv), width: bw - 1, height: Math.max(0, yBase - y(hv)), class: 'bar r' + h.pc }, svg);
+      el('title', {}, rct).textContent = `${Tempo.fmtDate(h.time, { weekday: 'short' })} ${h.time.slice(11, 16)} · surf ${hv.toFixed(1)} m · ${h.per == null ? '—' : Math.round(h.per)} s`;
 
       // Valores a cada 3 h, centralizados na coluna de 3 horas
       if (hr % 3 !== 0) return;
@@ -141,9 +142,14 @@
       el('text', { x: cx + 7, y: yBase + 6 * ROW + 16, class: 'cell small-c', 'text-anchor': 'middle' }, svg).textContent = COMPASS16(h.wind_direction_10m);
     });
     const now = Date.now();
-    const ni = hours.findIndex(h => new Date(h.time).getTime() > now) - 1;
+    const ni = hours.findIndex(h => Tempo.ms(h.time) > now) - 1;
     if (ni >= 0) el('line', { x1: x(ni) + bw / 2, x2: x(ni) + bw / 2, y1: yBars0 - 10, y2: H, class: 'now' }, svg);
-    if (onPick) svg.addEventListener('click', e => { const i = e.target.getAttribute('data-i'); if (i != null) onPick(+i); });
+    // A coluna inteira responde ao toque: em dia pequeno a barra tem poucos pixels de altura.
+    if (onPick) svg.addEventListener('click', e => {
+      const i = Math.floor((e.clientX - svg.getBoundingClientRect().left - L) / bw);
+      if (hours[i]) onPick(i);
+    });
+    scroller.appendChild(svg); // só entra na página depois de pronto
     return { scrollToIndex: i => { scroller.scrollLeft = Math.max(0, x(i) - 20); } };
   }
   const C16 = ['N', 'NNE', 'NE', 'ENE', 'L', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'];

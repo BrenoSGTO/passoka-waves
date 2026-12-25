@@ -37,10 +37,7 @@
         <div class="lg-ticks"><span>0</span><span>10</span><span>20</span><span>30</span><span>40</span><span>55+</span></div></div>`;
   }
 
-  const fmtTime = t => {
-    const d = new Date(t);
-    return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: '2-digit' }).replace('.', '') + ' · ' + t.slice(11, 16);
-  };
+  const fmtTime = t => Tempo.fmtDate(t, { weekday: 'short', day: '2-digit', month: '2-digit' }).replace('.', '') + ' · ' + t.slice(11, 16);
 
   /**
    * container: elemento onde o mapa será montado.
@@ -48,9 +45,7 @@
    */
   function mount(container, grid, beachData, opts = {}) {
     const times = grid.times;
-    const now = Date.now();
-    let idx = 0;
-    times.forEach((t, i) => { if (new Date(t).getTime() <= now) idx = i; });
+    let idx = Tempo.nowIndex(times);
     let mode = 'both';
     const narrow = container.clientWidth < 600;
     let timer = null;
@@ -64,9 +59,9 @@
             <button data-m="both" class="active">Ambos</button>
           </div>
           <div class="time-ctl">
-            <button class="icon-btn" data-step="-3" title="−3 h">⏮</button>
-            <button class="icon-btn play" title="Animar">▶</button>
-            <button class="icon-btn" data-step="3" title="+3 h">⏭</button>
+            <button class="icon-btn" data-step="-3" title="−3 h" aria-label="Voltar 3 horas">⏮</button>
+            <button class="icon-btn play" title="Animar" aria-label="Animar">▶</button>
+            <button class="icon-btn" data-step="3" title="+3 h" aria-label="Avançar 3 horas">⏭</button>
             <span class="time-label"></span>
             <button class="btn-link now-btn">Agora</button>
           </div>
@@ -129,7 +124,9 @@
 
     function render() {
       container.querySelector('.time-label').textContent = fmtTime(times[idx]);
-      container.querySelector('.time-slider').value = idx;
+      const slider = container.querySelector('.time-slider');
+      slider.value = idx;
+      slider.setAttribute('aria-valuetext', fmtTime(times[idx]));
       cells.forEach(({ c, rect, mk }) => {
         const w = c.wave, v = c.wind;
         let html = '';
@@ -153,7 +150,7 @@
 
     function setMode(m) {
       mode = m;
-      container.querySelectorAll('.seg button').forEach(b => b.classList.toggle('active', b.dataset.m === m));
+      container.querySelectorAll('.seg button').forEach(b => { b.classList.toggle('active', b.dataset.m === m); b.setAttribute('aria-pressed', b.dataset.m === m); });
       if (m === 'wind') map.removeLayer(rectLayer); else rectLayer.addTo(map);
       mapEl.classList.toggle('mode-waves', m === 'waves');
       mapEl.classList.toggle('mode-wind', m === 'wind');
@@ -165,7 +162,7 @@
     container.querySelectorAll('[data-step]').forEach(b => b.onclick = () => { stop(); setIdx(idx + +b.dataset.step); });
     container.querySelector('.time-slider').oninput = e => { stop(); setIdx(+e.target.value); };
     container.querySelector('.now-btn').onclick = () => {
-      stop(); let i = 0; times.forEach((t, j) => { if (new Date(t).getTime() <= Date.now()) i = j; }); setIdx(i);
+      stop(); setIdx(Tempo.nowIndex(times));
     };
     container.querySelector('.play').onclick = e => {
       if (timer) return stop();
