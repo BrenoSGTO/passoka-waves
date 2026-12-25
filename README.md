@@ -19,4 +19,12 @@ Previsão de ondas, swell, vento e maré para as praias de Florianópolis, no es
 Site 100% estático (HTML/CSS/JS, sem build) — roda direto no GitHub Pages.
 Para rodar local: `python -m http.server` e abra http://localhost:8000.
 
-Praias e orientação ficam em `js/beaches.js`; a nota de surf é calculada em `js/api.js`.
+Todos os horários são de Florianópolis (UTC-3), em qualquer fuso do aparelho: as conversões ficam em `js/time.js`.
+A última previsão fica no `localStorage`; se a API falhar, ela continua na tela com o horário em que foi obtida.
+
+Praias e orientação ficam em `js/beaches.js`; a nota de surf, a maré e a melhor janela do dia são calculadas em `js/api.js`.
+
+## Testes
+
+Com Node 20 ou mais novo, sem instalar nada: `node --test`. Usam respostas reais da Open-Meteo gravadas em `testes/dados`
+(`node testes/gravar.js` grava novas).
